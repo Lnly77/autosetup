@@ -8,17 +8,12 @@ set "GOOGLE_EMAIL="
 set "GOOGLE_PASSWORD="
 set "IDEIS_LOGIN="
 set "IDEIS_PASSWORD="
-rem Необязательно, для автовхода в Word Online (Microsoft-аккаунт):
-set "MS_EMAIL="
-set "MS_PASSWORD="
 rem =========================================================================
 
 if not defined GOOGLE_EMAIL set /p "GOOGLE_EMAIL=Google email: "
 if not defined GOOGLE_PASSWORD set /p "GOOGLE_PASSWORD=Google password: "
 if not defined IDEIS_LOGIN set /p "IDEIS_LOGIN=IDEIS login: "
 if not defined IDEIS_PASSWORD set /p "IDEIS_PASSWORD=IDEIS password: "
-if not defined MS_EMAIL set /p "MS_EMAIL=Microsoft email for Word (Enter = skip): "
-if defined MS_EMAIL if not defined MS_PASSWORD set /p "MS_PASSWORD=Microsoft password: "
 
 set "WORK=%TEMP%\autosetup"
 if not exist "%WORK%" mkdir "%WORK%"
@@ -76,31 +71,53 @@ G_EMAIL = os.environ.get("GOOGLE_EMAIL", "")
 G_PASS = os.environ.get("GOOGLE_PASSWORD", "")
 I_LOGIN = os.environ.get("IDEIS_LOGIN", "")
 I_PASS = os.environ.get("IDEIS_PASSWORD", "")
-MS_EMAIL = os.environ.get("MS_EMAIL", "")
-MS_PASS = os.environ.get("MS_PASSWORD", "")
 
 
 def google_login(page):
     if not (G_EMAIL and G_PASS):
         print("Google: данные не заполнены, пропускаю")
         return
-    page.goto("https://accounts.google.com/signin")
+
+    page.goto("https://accounts.google.com/signin?hl=ru")
     try:
-        page.wait_for_selector('input[type="email"]', timeout=8000)
+        # Ищем поле почты по всем возможным селекторам (id, name, type)
+        email_input = page.wait_for_selector(
+            'input#identifierId:visible, input[name="identifier"]:visible, input[type="email"]:visible',
+            timeout=15000,
+        )
     except Exception:
-        print("Google: уже залогинен")
+        print("Google: поле ввода почты не найдено (возможно, уже залогинен)")
         return
-    page.fill('input[type="email"]', G_EMAIL)
-    page.keyboard.press("Enter")
-    page.wait_for_selector('input[type="password"]', state="visible", timeout=30000)
-    page.fill('input[type="password"]', G_PASS)
-    page.keyboard.press("Enter")
+
+    email_input.fill(G_EMAIL)
+    next_btn = page.locator('#identifierNext button:visible, button:has-text("Далее"):visible, button:has-text("Next"):visible').first
+    if next_btn.count() > 0:
+        next_btn.click()
+    else:
+        page.keyboard.press("Enter")
+
+    try:
+        pass_input = page.wait_for_selector(
+            'input[name="Passwd"]:visible, input[type="password"]:visible',
+            timeout=30000,
+        )
+        pass_input.fill(G_PASS)
+        pass_next = page.locator('#passwordNext button:visible, button:has-text("Далее"):visible, button:has-text("Next"):visible').first
+        if pass_next.count() > 0:
+            pass_next.click()
+        else:
+            page.keyboard.press("Enter")
+    except Exception:
+        print("Google: поле пароля не появилось, проверь вручную")
+        return
+
     try:
         # при 2FA/капче у тебя 2 минуты сделать это вручную
         page.wait_for_url(
             lambda u: "accounts.google.com/signin" not in u and "challenge" not in u,
             timeout=120000,
         )
+        print("Google: вход выполнен!")
     except Exception:
         print("Google: проверь вход вручную")
 
@@ -110,49 +127,89 @@ def ideis_login(page):
     if not (I_LOGIN and I_PASS):
         print("IDEIS: данные не заполнены, пропускаю вход")
         return
+
     page.wait_for_load_state("domcontentloaded")
-    if page.locator('input[type="password"]:visible').count() == 0:
-        link = page.locator('a[href*="login"]').first
-        if link.count():
-            link.click()
-            page.wait_for_load_state("domcontentloaded")
-    if page.locator('input[type="password"]:visible').count() == 0:
-        print("IDEIS: форма входа не найдена (возможно, уже вошёл)")
-        return
-    user = page.locator(
-        '#username, input[name="username"], input[type="email"]:visible, input[type="text"]:visible'
+
+    # 1. Нажимаем на видимую кнопку входа в шапке IDEIS
+    login_btn = page.locator(
+        'a.loginbtn[data-id="login"]:visible, a.tool-login:visible, a[aria-label="Zaloguj się"]:visible'
     ).first
-    user.fill(I_LOGIN)
-    page.locator('input[type="password"]:visible').first.fill(I_PASS)
-    page.keyboard.press("Enter")
+    if login_btn.count() > 0:
+        login_btn.click()
+
+    # 2. Вводим логин Microsoft
+    try:
+        email_input = page.wait_for_selector(
+            'input[type="email"]:visible, input[name="loginfmt"]:visible',
+            timeout=15000,
+        )
+    except Exception:
+        print("IDEIS: поле ввода почты Microsoft не найдено (возможно, уже вошёл)")
+        return
+
+    email_input.fill(I_LOGIN)
+    next_btn = page.locator('#idSIButton9:visible, input[type="submit"]:visible').first
+    if next_btn.count() > 0:
+        next_btn.click()
+    else:
+        page.keyboard.press("Enter")
+
+    # 3. Вводим пароль Microsoft
+    try:
+        pass_input = page.wait_for_selector(
+            'input[type="password"]:visible, input[name="passwd"]:visible',
+            timeout=15000,
+        )
+        pass_input.fill(I_PASS)
+        submit_btn = page.locator('#idSIButton9:visible, input[type="submit"]:visible').first
+        if submit_btn.count() > 0:
+            submit_btn.click()
+        else:
+            page.keyboard.press("Enter")
+    except Exception:
+        print("IDEIS: поле пароля не появилось, проверь вручную")
+        return
+
+    print("IDEIS: подтверди 2FA на телефоне (у тебя есть 2 минуты)...")
+
+    # 4. Ждём подтверждения 2FA: как только появится окно "Chcesz, aby Cię nie wylogowywać?" — жмём "Nie" (#idBtn_Back)
+    deadline = time.time() + 120
+    while time.time() < deadline:
+        if "elearning.ideis.pl" in page.url and "login" not in page.url:
+            print("IDEIS: вход выполнен!")
+            return
+
+        no_btn = page.locator("#idBtn_Back:visible")
+        if no_btn.count() > 0:
+            no_btn.click()
+            try:
+                page.wait_for_url(
+                    lambda u: "elearning.ideis.pl" in u and "login" not in u,
+                    timeout=20000,
+                )
+                print("IDEIS: вход выполнен!")
+            except Exception:
+                pass
+            return
+
+        time.sleep(0.5)
+
+    print("IDEIS: время ожидания 2FA истекло, проверь вход вручную")
 
 
 def word_online(page):
-    if MS_EMAIL and MS_PASS:
-        try:
-            page.goto("https://login.live.com/")
-            page.wait_for_selector('input[type="email"]', timeout=10000)
-            page.fill('input[type="email"]', MS_EMAIL)
-            page.keyboard.press("Enter")
-            page.wait_for_selector('input[type="password"]', state="visible", timeout=20000)
-            page.fill('input[type="password"]', MS_PASS)
-            page.keyboard.press("Enter")
-            try:
-                page.click("#idBtn_Back", timeout=8000)  # "Оставаться в системе?" -> Нет
-            except Exception:
-                pass
-        except Exception:
-            print("Microsoft: автологин не сработал, войди вручную")
+    # Открываем Word Online — подхватится университетский аккаунт Microsoft из IDEIS
     page.goto("https://www.office.com/launch/word")
 
 
 def launch(p):
     args = ["--start-maximized", "--disable-blink-features=AutomationControlled"]
-    # Edge есть в любой Windows 10/11, скачивать браузер не нужно
     for channel in ("msedge", "chrome"):
         try:
             return p.chromium.launch(
-                channel=channel, headless=False, args=args,
+                channel=channel,
+                headless=False,
+                args=args,
                 ignore_default_args=["--enable-automation"],
             )
         except Exception:
